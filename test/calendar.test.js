@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import {
   toJalali, fromJalali, jalaliMonthLength, isLeapJalali,
   addDays, diffDays, faDate,
-} from '../public/calendar.js';
-import { occursOn, effectiveStatus, isOverdue, sortTasks } from '../public/recurrence.js';
+} from '../calendar.js';
+import { occursOn, effectiveStatus, isOverdue, sortTasks } from '../recurrence.js';
 
 // تاریخ‌های مرجع: اول فروردین هر سال، و روزهای مرزی اسفند.
 const PAIRS = [

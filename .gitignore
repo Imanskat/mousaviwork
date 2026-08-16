@@ -1,0 +1,14 @@
+node_modules/
+*.log
+.DS_Store
+
+# ابزارها و حالت محلی — به ریپو تعلق ندارند
+.wrangler/
+.dev.vars
+.obsidian/
+.claude/settings.local.json
+graphify-out/
+
+# بک‌اند قدیمی Cloudflare و پشتیبان‌ها؛ محلی نگه داشته می‌شوند نه روی GitHub
+_cloudflare_old/
+_backup_*/

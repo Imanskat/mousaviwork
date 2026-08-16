@@ -1,0 +1,12 @@
+{
+  "name": "task-board",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "سامانه‌ی پیگیری کارها — GitHub Pages + Google Apps Script + Google Sheets",
+  "scripts": {
+    "test": "node --test",
+    "push": "npx --yes @google/clasp push",
+    "migrate": "node migrate/export-from-d1.mjs"
+  }
+}

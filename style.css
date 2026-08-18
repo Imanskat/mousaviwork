@@ -54,6 +54,7 @@ button {
   transition: background .15s, border-color .15s;
 }
 button:hover { background: #f1f5f9; }
+button[disabled] { opacity: .55; cursor: default; }
 button.primary { background: var(--navy); border-color: var(--navy); color: #fff; }
 button.primary:hover { background: var(--navy-soft); }
 button.ok { border-color: var(--ok); color: var(--ok); }
@@ -228,6 +229,9 @@ code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
   padding: 0 13px 11px;
 }
 .card-actions button { font-size: 12px; padding: 4px 11px; }
+.card-actions .muted { font-size: 12px; }
+/* کارتی که هنوز پاسخ سرور برایش نیامده */
+.card.is-pending { opacity: .6; }
 
 /* ── اشخاص ────────────────────────────────────────────────────────────────── */
 
@@ -304,6 +308,35 @@ code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 .picker-grid button:hover { background: var(--bg); }
 .picker-grid button.today { border-color: var(--navy-soft); }
 .picker-grid button.sel { background: var(--navy); border-color: var(--navy); color: #fff; }
+
+/* ── نوار «در حال ارتباط با سرور» ─────────────────────────────────────────── */
+
+/* هر درخواست Apps Script نیم تا دو ثانیه طول می‌کشد. بدون این نوار، کاربر
+   نمی‌داند کلیکش ثبت شده یا نه و دوباره می‌زند. */
+#progress {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline: 0;
+  height: 3px;
+  z-index: 70;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .2s;
+}
+body.busy #progress {
+  opacity: 1;
+  background: linear-gradient(90deg, transparent, var(--navy-soft), transparent);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  animation: progress-slide 1.1s linear infinite;
+}
+@keyframes progress-slide {
+  from { background-position: 120% 0; }
+  to   { background-position: -45% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.busy #progress { animation: none; background: var(--navy-soft); }
+}
 
 /* ── اعلان ────────────────────────────────────────────────────────────────── */
 
@@ -398,6 +431,7 @@ code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 12p
 @media print {
   body { background: #fff; font-size: 12px; }
   #app { display: none !important; }
+  #progress { display: none !important; }
   #print-area { display: block; }
 
   .report { padding: 0; }

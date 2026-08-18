@@ -14,6 +14,8 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>📋</text></svg>">
 </head>
 <body>
+  <!-- بیرون از #app است چون render محتوای آن را کامل بازسازی می‌کند. -->
+  <div id="progress" aria-hidden="true"></div>
   <div id="app" class="loading">در حال بارگذاری…</div>
   <div id="print-area" aria-hidden="true"></div>
   <script type="module" src="./app.js"></script>

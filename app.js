@@ -60,7 +60,18 @@ const token = {
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
 
+// هر درخواست به Apps Script بین نیم تا دو ثانیه طول می‌کشد. بدون نشانه‌ی
+// دیداری، کاربر فکر می‌کند دکمه کار نکرده و دوباره می‌زند — نتیجه‌اش کار
+// تکراری بود. این شمارنده نوار باریک بالای صفحه را روشن نگه می‌دارد.
+let pending = 0;
+
+function setPending(delta) {
+  pending += delta;
+  document.body.classList.toggle('busy', pending > 0);
+}
+
 async function api(action, payload = {}) {
+  setPending(1);
   let res;
   try {
     res = await fetch(API_URL, {
@@ -70,6 +81,8 @@ async function api(action, payload = {}) {
     });
   } catch {
     throw new Error('اتصال به سرور برقرار نشد. اینترنت را بررسی کنید.');
+  } finally {
+    setPending(-1);
   }
 
   // Apps Script همیشه ۲۰۰ برمی‌گرداند؛ وضعیت واقعی داخل خودِ پاسخ است.
@@ -77,6 +90,18 @@ async function api(action, payload = {}) {
   if (!out) throw new Error('پاسخ سرور نامعتبر بود. آدرس API_URL را بررسی کنید.');
   if (!out.ok) throw new Error(out.error || 'خطای ناشناخته رخ داد');
   return out.data;
+}
+
+/**
+ * یک عملیات در هر لحظه، به ازای هر کلید. کلیک دوم روی «افزودن» یا «حذف» تا
+ * پیش از رسیدن پاسخ نادیده گرفته می‌شود؛ پیش از این دو کار یکسان ثبت می‌شد.
+ */
+const running = new Set();
+
+function once(key, fn) {
+  if (running.has(key)) return;
+  running.add(key);
+  Promise.resolve(fn()).finally(() => running.delete(key));
 }
 
 function toast(message, kind = 'error') {
@@ -109,6 +134,20 @@ function tasksInColumn(column) {
 }
 
 // ── رندر ───────────────────────────────────────────────────────────────────
+
+/**
+ * تنها راه درست عوض کردن متنِ نوار افزودن: هم state و هم خودِ input.
+ *
+ * render پیش از بازسازی DOM مقدار زنده‌ی input را برمی‌دارد تا چیزی که کاربر
+ * تایپ کرده گم نشود. اگر فقط state.draft.title را خالی می‌کردیم، همان render
+ * دوباره متن قدیمی را از input برمی‌داشت و کادر بعد از «افزودن» هرگز خالی
+ * نمی‌شد — کاربر دکمه را دوباره می‌زد و کار تکراری ثبت می‌شد.
+ */
+function setDraftTitle(value) {
+  state.draft.title = value;
+  const live = app.querySelector('#new-task-title');
+  if (live) live.value = value;
+}
 
 function render() {
   // مقدار تایپ‌شده پیش از بازسازی DOM حفظ می‌شود.
@@ -286,15 +325,18 @@ function renderCard(task) {
   if (task.note) meta.push('<span class="chip">📝 یادداشت</span>');
 
   return `
-    <article class="card p-${task.priority} ${overdue ? 'is-overdue' : ''}" data-id="${task.id}">
+    <article class="card p-${task.priority} ${overdue ? 'is-overdue' : ''} ${task.pending ? 'is-pending' : ''}" data-id="${task.id}">
       <button class="card-body" data-act="edit" data-id="${task.id}">
         <span class="card-title">${esc(task.title)}</span>
         ${meta.length ? `<span class="card-meta">${meta.join('')}</span>` : ''}
       </button>
       <div class="card-actions">
-        ${status !== 'todo' ? `<button data-act="status" data-id="${task.id}" data-to="todo">بازگشت</button>` : ''}
-        ${status === 'todo' ? `<button data-act="status" data-id="${task.id}" data-to="doing">پیگیری</button>` : ''}
-        ${status !== 'done' ? `<button class="ok" data-act="status" data-id="${task.id}" data-to="done">انجام شد</button>` : ''}
+        ${task.pending ? '<span class="muted">در حال ثبت…</span>' : `
+          ${status !== 'todo' ? `<button data-act="status" data-id="${task.id}" data-to="todo">بازگشت</button>` : ''}
+          ${status === 'todo' ? `<button data-act="status" data-id="${task.id}" data-to="doing">پیگیری</button>` : ''}
+          ${status !== 'done' ? `<button class="ok" data-act="status" data-id="${task.id}" data-to="done">انجام شد</button>` : ''}
+          <span class="spacer"></span>
+          <button class="danger" data-act="delete-task" data-id="${task.id}">حذف</button>`}
       </div>
     </article>`;
 }
@@ -575,7 +617,7 @@ app.addEventListener('click', (event) => {
     },
     print: printReport,
     // توکن بدون حالت است و سمت سرور جدولی ندارد، پس خروج یعنی دور انداختنش.
-    logout: () => { token.clear(); location.reload(); },
+    logout: () => { token.clear(); localStorage.removeItem(SNAPSHOT_KEY); location.reload(); },
 
     'draft-priority': () => { state.draft.priority = key; render(); },
     'draft-repeat': () => {},
@@ -595,21 +637,52 @@ app.addEventListener('click', (event) => {
       render();
     },
 
-    status: () => guard(async () => {
-      const updated = await api('task.update', { id: Number(id), status: to });
-      replaceTask(updated);
+    // پرکاربردترین دکمه‌های سامانه‌اند و انتظار یک تا دو ثانیه‌ای برای هرکدام
+    // باعث می‌شد برد «هنگ‌کرده» به نظر برسد. کارت همان لحظه جابه‌جا می‌شود و
+    // اگر سرور خطا داد، به حالت قبل برمی‌گردد.
+    status: () => once(`status:${id}`, () => {
+      const task = state.tasks.find((t) => t.id === Number(id));
+      if (!task) return;
+      const before = { status: task.status, status_date: task.status_date };
+
+      Object.assign(task, { status: to, status_date: state.today });
       render();
+
+      return guard(async () => {
+        try {
+          replaceTask(await api('task.update', { id: task.id, status: to }));
+        } catch (err) {
+          Object.assign(task, before);
+          render();
+          throw err;
+        }
+        saveSnapshot();
+      });
     }),
     edit: () => {
-      state.modal = { type: 'edit', task: state.tasks.find((t) => t.id === Number(id)) };
+      const task = state.tasks.find((t) => t.id === Number(id));
+      if (!task || task.pending) return;
+      state.modal = { type: 'edit', task };
       render();
     },
-    'delete-task': () => guard(async () => {
+    'delete-task': () => once(`delete-task:${id}`, () => {
       if (!confirm('این کار حذف شود؟')) return;
-      await api('task.delete', { id: Number(id) });
-      state.tasks = state.tasks.filter((t) => t.id !== Number(id));
+      const taskId = Number(id);
+      const removed = state.tasks.find((t) => t.id === taskId);
+
+      state.tasks = state.tasks.filter((t) => t.id !== taskId);
       state.modal = null;
       render();
+
+      return guard(async () => {
+        try {
+          await api('task.delete', { id: taskId });
+        } catch (err) {
+          if (removed) { state.tasks.push(removed); render(); }
+          throw err;
+        }
+        saveSnapshot();
+      });
     }),
 
     'pick-date': () => {
@@ -637,14 +710,22 @@ app.addEventListener('click', (event) => {
     },
     'edit-person': () => {
       const p = state.people.find((x) => x.id === Number(id));
+      if (!p) return;
       state.modal = { type: 'person', person: { ...p } };
       render();
     },
-    'delete-person': () => guard(async () => {
-      if (!confirm('این شخص و همه‌ی کارهایش حذف شوند؟')) return;
-      await api('person.delete', { id: Number(id) });
-      await load();
-    }),
+    // متن قبلی می‌گفت کارها هم پاک می‌شوند؛ سرور آن‌ها را پاک نمی‌کند بلکه به
+    // نام کاربرِ حذف‌کننده ثبت می‌کند.
+    'delete-person': () => once(`delete-person:${id}`, () => guard(async () => {
+      if (!confirm('این شخص حذف شود؟ کارهایش پاک نمی‌شوند و به نام شما ثبت می‌شوند.')) return;
+      const personId = Number(id);
+      await api('person.delete', { id: personId });
+
+      state.people = state.people.filter((x) => x.id !== personId);
+      state.tasks.forEach((t) => { if (t.person_id === personId) t.person_id = state.me.id; });
+      render();
+      saveSnapshot();
+    })),
   };
 
   actions[act]?.();
@@ -675,22 +756,64 @@ app.addEventListener('submit', (event) => {
       await load();
     }),
 
+    /**
+     * کارت پیش از پاسخ سرور ساخته می‌شود و کادر همان لحظه خالی می‌شود.
+     *
+     * پیش از این کادر تا رسیدن پاسخ پر می‌ماند و هیچ نشانه‌ای هم نبود؛ کاربر
+     * دوباره «افزودن» می‌زد و دو کار یکسان ثبت می‌شد. حالا زدنِ دوباره روی
+     * کادر خالی کاری نمی‌کند و ثبت پشت‌سرهم هم بی‌خطر است.
+     */
     'add-task': () => guard(async () => {
       const title = String(data.title || '').trim();
       if (!title) return;
-      const created = await api('task.create', {
+
+      // شناسه‌ی موقت منفی است تا هرگز با شناسه‌های واقعی سرور اشتباه نشود.
+      const draft = {
+        id: -Date.now(),
         person_id: state.me.id,
         title,
+        note: '',
         priority: state.draft.priority,
         repeat: state.draft.repeat,
         start_date: state.today,
-        end_date: state.draft.end_date,
-      });
-      state.tasks.push(created);
-      state.draft.title = '';
+        end_date: state.draft.end_date || '',
+        status: 'todo',
+        status_date: '',
+        archived: 0,
+        created_at: '',
+        pending: true,
+      };
+
+      state.tasks.push(draft);
+      setDraftTitle('');
       state.tab = 'todo';
       render();
       app.querySelector('#new-task-title')?.focus();
+
+      let created;
+      try {
+        created = await api('task.create', {
+          person_id: draft.person_id,
+          title: draft.title,
+          priority: draft.priority,
+          repeat: draft.repeat,
+          start_date: draft.start_date,
+          end_date: draft.end_date,
+        });
+      } catch (err) {
+        const i = state.tasks.indexOf(draft);
+        if (i !== -1) state.tasks.splice(i, 1);
+        // متن برمی‌گردد تا دوباره تایپ نشود — مگر کاربر چیز تازه‌ای نوشته باشد.
+        const live = app.querySelector('#new-task-title');
+        if (!live || !live.value.trim()) setDraftTitle(title);
+        render();
+        throw err;
+      }
+
+      const i = state.tasks.indexOf(draft);
+      if (i !== -1) state.tasks[i] = created; else state.tasks.push(created);
+      render();
+      saveSnapshot();
     }),
 
     'edit-task': () => guard(async () => {
@@ -707,17 +830,35 @@ app.addEventListener('submit', (event) => {
       replaceTask(updated);
       state.modal = null;
       render();
+      saveSnapshot();
     }),
 
+    // سرور خودِ شخصِ ذخیره‌شده را برمی‌گرداند، پس نیازی به گرفتن دوباره‌ی کل
+    // برد (یک رفت‌وبرگشت کامل دیگر) نیست.
     'save-person': () => guard(async () => {
       const id = form.dataset.id;
-      await api(id ? 'person.update' : 'person.create', id ? { ...data, id: Number(id) } : data);
+      const saved = await api(
+        id ? 'person.update' : 'person.create',
+        id ? { ...data, id: Number(id) } : data,
+      );
+
+      const i = state.people.findIndex((p) => p.id === saved.id);
+      if (i === -1) state.people.push(saved); else state.people[i] = saved;
+      if (state.me?.id === saved.id) state.me = saved;
+
       state.modal = null;
-      await load();
+      render();
+      saveSnapshot();
     }),
   };
 
-  handlers[form.dataset.form]?.();
+  const name = form.dataset.form;
+  if (!handlers[name]) return;
+
+  // «افزودن کار» خودش خوش‌بینانه است و کادر بلافاصله خالی می‌شود، پس ثبت
+  // پشت‌سرهم مجاز است. بقیه‌ی فرم‌ها تا رسیدن پاسخ قفل می‌مانند.
+  if (name === 'add-task') handlers[name]();
+  else once(`form:${name}`, handlers[name]);
 });
 
 function replaceTask(updated) {
@@ -727,16 +868,7 @@ function replaceTask(updated) {
 
 // ── راه‌اندازی ─────────────────────────────────────────────────────────────
 
-async function load() {
-  const data = await api('bootstrap');
-
-  if (data.setup) { state.view = 'setup'; return render(); }
-
-  if (!data.authenticated) {
-    state.view = 'login';
-    return render();
-  }
-
+function applyBoard(data) {
   Object.assign(state, {
     me: data.me,
     people: data.people,
@@ -744,9 +876,67 @@ async function load() {
     today: data.today,
     view: 'board',
   });
-  render();
 }
 
+/**
+ * آخرین وضعیت برد در مرورگر می‌ماند تا باز کردن سامانه بلافاصله چیزی نشان
+ * دهد، نه یک تا دو ثانیه «در حال بارگذاری…». داده‌ی تازه پشت سرش می‌آید و
+ * جایش را می‌گیرد.
+ *
+ * عمرش کوتاه است چون today از سرور (به وقت تهران) می‌آید؛ اگر شب گذشته باشد،
+ * مهلت‌ها و کارهای تکرارشونده یک روز عقب نشان داده می‌شوند.
+ */
+const SNAPSHOT_KEY = 'task-board-snapshot';
+const SNAPSHOT_MAX_AGE = 6 * 3600 * 1000;
+
+function saveSnapshot() {
+  if (!state.me) return;
+  try {
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+      saved_at: Date.now(),
+      me: state.me,
+      people: state.people,
+      tasks: state.tasks.filter((t) => !t.pending),
+      today: state.today,
+    }));
+  } catch { /* حافظه پر است — بی‌اهمیت، فقط کش است */ }
+}
+
+function showSnapshot() {
+  if (!token.get()) return false;
+  try {
+    const data = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || 'null');
+    if (!data || !data.me || Date.now() - data.saved_at > SNAPSHOT_MAX_AGE) return false;
+    applyBoard(data);
+    render();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function load() {
+  const data = await api('bootstrap');
+
+  if (data.setup) { state.view = 'setup'; return render(); }
+
+  if (!data.authenticated) {
+    localStorage.removeItem(SNAPSHOT_KEY);
+    state.view = 'login';
+    state.modal = null;
+    return render();
+  }
+
+  applyBoard(data);
+  render();
+  saveSnapshot();
+}
+
+const hadSnapshot = showSnapshot();
+
 load().catch((err) => {
-  app.innerHTML = `<div class="centered"><p class="alert">${esc(err.message)}</p></div>`;
+  // اگر برد از روی کش نشان داده شده، صفحه را با خطا خالی نمی‌کنیم؛ فقط خبر
+  // می‌دهیم که داده‌ها به‌روز نشده‌اند.
+  if (hadSnapshot) toast(err.message);
+  else app.innerHTML = `<div class="centered"><p class="alert">${esc(err.message)}</p></div>`;
 });

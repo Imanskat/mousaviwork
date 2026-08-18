@@ -135,30 +135,48 @@ function handle(action, body) {
 
 // ── دسترسی به شیت ─────────────────────────────────────────────────────────
 
+/**
+ * هر تماس با SpreadsheetApp یا PropertiesService یک رفت‌وبرگشت به سرویس گوگل
+ * است و حدود ۱۰۰ تا ۳۰۰ میلی‌ثانیه وقت می‌گیرد. پیش از این هر readAll و هر
+ * update دوباره openById صدا می‌زد، پس یک «ویرایش کار» ساده پنج‌شش بار همان
+ * کار را تکرار می‌کرد. این کش‌ها فقط تا پایان همین اجرا زنده‌اند — هر درخواست
+ * از صفر شروع می‌شود و چیز کهنه‌ای بین درخواست‌ها نمی‌ماند.
+ */
+let SS_CACHE = null;
+let SHEET_CACHE = {};
+let ROW_CACHE = {};
+let SECRET_CACHE = {};
+
 function props() {
   return PropertiesService.getScriptProperties();
 }
 
 /** کلیدهای محرمانه خودشان ساخته می‌شوند؛ چیزی دستی تنظیم نمی‌شود. */
 function secret(name) {
+  if (SECRET_CACHE[name]) return SECRET_CACHE[name];
   const store = props();
   let value = store.getProperty(name);
   if (!value) {
     value = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
     store.setProperty(name, value);
   }
+  SECRET_CACHE[name] = value;
   return value;
 }
 
 function spreadsheet() {
+  if (SS_CACHE) return SS_CACHE;
   const id = props().getProperty('SHEET_ID');
   if (!id) fail('SHEET_ID در Script Properties تنظیم نشده است');
-  return SpreadsheetApp.openById(id);
+  SS_CACHE = SpreadsheetApp.openById(id);
+  return SS_CACHE;
 }
 
 function sheetNamed(name) {
+  if (SHEET_CACHE[name]) return SHEET_CACHE[name];
   const sh = spreadsheet().getSheetByName(name);
   if (!sh) fail('برگه‌ی «' + name + '» پیدا نشد. یک‌بار initSheets را اجرا کنید.');
+  SHEET_CACHE[name] = sh;
   return sh;
 }
 
@@ -172,8 +190,14 @@ function normalize(header, value) {
   return value === null || value === undefined ? '' : String(value);
 }
 
-/** کل برگه در یک رفت‌وبرگشت خوانده می‌شود — برای چند صد سطر از هر کوئری‌ای سریع‌تر است. */
+/**
+ * کل برگه در یک رفت‌وبرگشت خوانده می‌شود — برای چند صد سطر از هر کوئری‌ای
+ * سریع‌تر است. نتیجه تا پایان همین اجرا نگه داشته می‌شود: در یک درخواست هم
+ * شناسایی کاربر از روی توکن و هم خودِ عملیات به همان جدول نیاز دارند و
+ * خواندن دوباره فقط وقت تلف کردن است.
+ */
 function readAll(name, headers) {
+  if (ROW_CACHE[name]) return ROW_CACHE[name];
   const values = sheetNamed(name).getDataRange().getValues();
   values.shift();   // سطر عنوان
   const rows = [];
@@ -182,7 +206,17 @@ function readAll(name, headers) {
     for (let c = 0; c < headers.length; c++) row[headers[c]] = normalize(headers[c], values[i][c]);
     if (row.id !== null) rows.push(row);
   }
+  ROW_CACHE[name] = rows;
   return rows;
+}
+
+/**
+ * افزودن یا حذف سطر شماره‌ی سطرهای بعدی را جابه‌جا می‌کند، پس کش دیگر معتبر
+ * نیست. ویرایشِ ساده این را لازم ندارد چون همان شیءِ خوانده‌شده جا‌به‌جا
+ * می‌شود و کش خودبه‌خود به‌روز است.
+ */
+function forget(name) {
+  delete ROW_CACHE[name];
 }
 
 function toRow(headers, obj) {
@@ -193,6 +227,7 @@ function toRow(headers, obj) {
 
 function insert(name, headers, obj) {
   sheetNamed(name).appendRow(toRow(headers, obj));
+  forget(name);
   return obj;
 }
 
@@ -201,10 +236,48 @@ function update(name, headers, obj) {
   return obj;
 }
 
+/**
+ * چند سطر با یک بار نوشتن. حذف شخصی که ۲۰۰ کار دارد پیش از این ۲۰۰ بار
+ * setValues صدا می‌زد؛ درخواست چند ده ثانیه طول می‌کشید و عملاً به مهلت اجرا
+ * می‌خورد. حالا یک بار خواندنِ بازه و یک بار نوشتنِ همان بازه است.
+ */
+function updateMany(name, headers, rows) {
+  if (!rows.length) return;
+  if (rows.length === 1) { update(name, headers, rows[0]); return; }
+
+  let first = rows[0]._row;
+  let last = rows[0]._row;
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i]._row < first) first = rows[i]._row;
+    if (rows[i]._row > last) last = rows[i]._row;
+  }
+
+  const range = sheetNamed(name).getRange(first, 1, last - first + 1, headers.length);
+  const block = range.getValues();
+  for (let i = 0; i < rows.length; i++) block[rows[i]._row - first] = toRow(headers, rows[i]);
+  range.setValues(block);
+}
+
 function nextId(rows) {
   let max = 0;
   for (let i = 0; i < rows.length; i++) if (rows[i].id > max) max = rows[i].id;
   return max + 1;
+}
+
+/**
+ * شناسه‌ی شخص هرگز دوباره استفاده نمی‌شود.
+ *
+ * حذف شخص سطرش را واقعاً پاک می‌کند، پس max+1 شناسه‌ی آزادشده را دوباره
+ * می‌داد: توکن ۹۰ روزه‌ی شخصِ حذف‌شده روی نفر تازه می‌نشست و او را با حساب
+ * دیگری وارد می‌کرد. شمارنده در Script Properties می‌ماند نه در خودِ برگه، تا
+ * حذف سطر رویش اثر نگذارد.
+ */
+function nextPersonId(people) {
+  const store = props();
+  const seen = Number(store.getProperty('LAST_PERSON_ID') || 0);
+  const id = Math.max(seen, nextId(people) - 1) + 1;
+  store.setProperty('LAST_PERSON_ID', String(id));
+  return id;
 }
 
 function todayTehran() {
@@ -414,7 +487,7 @@ function createPerson(body) {
   assertUsernameFree(people, username, null);
 
   const person = {
-    id: nextId(people),
+    id: nextPersonId(people),
     name: validText(body.name, 'نام', 120, true),
     title: validText(body.title, 'عنوان', 120, false),
     username: username,
@@ -459,17 +532,20 @@ function deletePerson(body, me) {
   if (!person) fail('شخص یافت نشد');
 
   // لیست کارها مشترک است؛ کارهای شخص حذف‌شده نباید از بین بروند، پس ابتدا
-  // به حساب کاربرِ حذف‌کننده منتقل می‌شوند.
+  // به حساب کاربرِ حذف‌کننده منتقل می‌شوند — همه با یک نوشتن، نه یکی‌یکی.
   const tasks = readAll(TASKS_SHEET, TASK_HEADERS);
+  const moved = [];
   for (let i = 0; i < tasks.length; i++) {
     if (tasks[i].person_id === id) {
       tasks[i].person_id = me.id;
-      update(TASKS_SHEET, TASK_HEADERS, tasks[i]);
+      moved.push(tasks[i]);
     }
   }
+  updateMany(TASKS_SHEET, TASK_HEADERS, moved);
 
   sheetNamed(PEOPLE_SHEET).deleteRow(person._row);
-  return { ok: true };
+  forget(PEOPLE_SHEET);
+  return { ok: true, moved: moved.length };
 }
 
 // ── کارها ─────────────────────────────────────────────────────────────────
